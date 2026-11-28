@@ -1,0 +1,58 @@
+name: Compilar APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Descargar el código
+        uses: actions/checkout@v7
+
+      - name: Configurar Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Configurar Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Instalar herramientas de Android
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y aapt apksigner zipalign dalvik-exchange android-sdk-platform-23 zip
+
+      - name: Instalar dependencias de la interfaz
+        run: npm ci --prefix ui
+
+      - name: Preparar la clave de firma
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/webaapk.keystore"
+            echo "KEYSTORE=$RUNNER_TEMP/webaapk.keystore" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Falta el secret KEYSTORE_BASE64. Se firma con una clave temporal y el APK no podrá actualizar una instalación anterior."
+          fi
+
+      - name: Compilar
+        run: bash build.sh
+
+      - name: Publicar el APK
+        uses: actions/upload-artifact@v7
+        with:
+          path: build/WebAApk.apk
+          archive: false
+          if-no-files-found: error
