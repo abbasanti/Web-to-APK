@@ -7,8 +7,8 @@ ANDROID_JAR=${ANDROID_JAR:-/usr/lib/android-sdk/platforms/android-23/android.jar
 DX=${DX:-dalvik-exchange}
 KEYSTORE=${KEYSTORE:-keystore/webaapk.keystore}
 # Cada versión nueva necesita un VERSION_CODE mayor para actualizar la anterior.
-VERSION_CODE=${VERSION_CODE:-3}
-VERSION_NAME=${VERSION_NAME:-1.1.1}
+VERSION_CODE=${VERSION_CODE:-4}
+VERSION_NAME=${VERSION_NAME:-1.2.0}
 # Repositorio de GitHub (usuario/nombre) donde la app busca actualizaciones.
 UPDATE_REPO=${UPDATE_REPO:-}
 OUT=build
@@ -22,24 +22,26 @@ fi
 
 # compile <dir> <assets> <salida sin firmar> [opciones de aapt2]
 compile() {
-  local dir=$1 assets=$2 apk=$3 work="$OUT/$1"
+  local dir=$1 assets=$2 apk=$3 work="$OUT/$(basename "$3" .apk)-obj"
+  local manifest=${MANIFEST:-$dir/AndroidManifest.xml}
   shift 3
   mkdir -p "$work/classes"
   aapt2 compile --dir "$dir/res" -o "$work/res.zip"
-  aapt2 link -I "$ANDROID_JAR" --manifest "$dir/AndroidManifest.xml" \
+  aapt2 link -I "$ANDROID_JAR" --manifest "$manifest" \
     --min-sdk-version 24 --target-sdk-version 34 -A "$assets" -o "$apk" "$@" "$work/res.zip"
   javac -nowarn -Xlint:-options -encoding UTF-8 -source 8 -target 8 -bootclasspath "$ANDROID_JAR" \
     -d "$work/classes" $(find "$dir/src" -name '*.java')
   "$DX" --dex --min-sdk-version=24 --output="$work/classes.dex" "$work/classes"
-  (cd "$work" && zip -q "../../$apk" classes.dex)
+  zip -qj "$apk" "$work/classes.dex"
 }
 
 mkdir -p "$OUT/empty" "$OUT/assets/ui"
-compile template "$OUT/empty" "$OUT/template.apk"
+compile template template/assets "$OUT/template.apk"
+MANIFEST=template/AndroidManifest-tv.xml compile template template/assets "$OUT/template-tv.apk"
 
 (cd ui && { [ -d node_modules ] || npm install --silent; } && npm run --silent build)
 cp ui/index.html ui/dist/app.js "$OUT/assets/ui/"
-cp "$OUT/template.apk" "$OUT/assets/template.apk"
+cp "$OUT/template.apk" "$OUT/template-tv.apk" "$OUT/assets/"
 if [ -n "$UPDATE_REPO" ]; then
   printf '{"repo":"%s"}' "$UPDATE_REPO" > "$OUT/assets/update.json"
 fi

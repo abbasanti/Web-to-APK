@@ -25,6 +25,14 @@ Para firmar siempre con la misma clave, creá el secret `KEYSTORE_BASE64`
 
     base64 -w0 keystore/webaapk.keystore
 
+## Móvil y TV
+
+Al generar se elige el tipo de APK. Los de TV aparecen en el inicio del televisor, se ven
+en horizontal y permiten elegir la navegación: predeterminada, con puntero o integrada
+(`template/assets/tv.js`).
+
+La pantalla de carga puede ser la predeterminada o un GIF propio (hasta 5 MB).
+
 ## Logo y actualizaciones
 
 El ícono de cada app generada se toma del sitio (manifest, apple-touch-icon o favicon;

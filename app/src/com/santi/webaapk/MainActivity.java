@@ -28,6 +28,9 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -54,6 +57,9 @@ public class MainActivity extends Activity {
     private String pendingName;
     private String pendingUrl;
     private String pendingPhoto = ""; // PNG en base64; vacío = usar el logo del sitio
+    private boolean pendingTv;
+    private String pendingNavigation = "default";
+    private boolean pendingGif; // el GIF se guarda en la caché: es grande para el Bundle
     private ValueCallback<Uri[]> photoCallback;
     private String userAgent;
     private String updateRepo = "";
@@ -66,6 +72,9 @@ public class MainActivity extends Activity {
             pendingName = state.getString("name");
             pendingUrl = state.getString("url");
             pendingPhoto = state.getString("photo", "");
+            pendingTv = state.getBoolean("tv");
+            pendingNavigation = state.getString("navigation", "default");
+            pendingGif = state.getBoolean("gif");
         }
         web = new WebView(this);
         WebSettings s = web.getSettings();
@@ -140,13 +149,42 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void generate(final String name, final String url, final String photo) {
+        public void generate(final String name, final String url, final String photo,
+                             final boolean tv, final String navigation, final String gif) {
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
+                    pendingTv = tv;
+                    pendingNavigation = tv && ("pointer".equals(navigation) || "js".equals(navigation))
+                            ? navigation : "default";
+                    pendingGif = !gif.isEmpty();
+                    if (pendingGif && !saveGif(gif)) return;
                     chooseDestination(name.trim(), url.trim(), photo);
                 }
             });
+        }
+    }
+
+    private File gifFile() {
+        return new File(getCacheDir(), "loading.gif");
+    }
+
+    private boolean saveGif(String base64) {
+        try {
+            byte[] data = Base64.decode(base64, Base64.DEFAULT);
+            if (data.length < 6 || !new String(data, 0, 4, "US-ASCII").equals("GIF8")) {
+                throw new Exception();
+            }
+            FileOutputStream out = new FileOutputStream(gifFile());
+            try {
+                out.write(data);
+            } finally {
+                out.close();
+            }
+            return true;
+        } catch (Exception e) {
+            report("error", "No se pudo leer el GIF elegido.");
+            return false;
         }
     }
 
@@ -192,12 +230,15 @@ public class MainActivity extends Activity {
         final String name = pendingName;
         final String url = pendingUrl;
         final String photo = pendingPhoto;
+        final boolean tv = pendingTv;
+        final String navigation = pendingNavigation;
+        final boolean gif = pendingGif;
         new Thread(new Runnable() {
             @Override
             public void run() {
                 try {
                     Bitmap logo = photo.isEmpty() ? siteLogo(url) : photoLogo(photo);
-                    byte[] apk = createApk(name, url, logo);
+                    byte[] apk = createApk(name, url, logo, tv, navigation, gif);
                     OutputStream out = getContentResolver().openOutputStream(target, "w");
                     try {
                         out.write(apk);
@@ -221,7 +262,8 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    private byte[] createApk(String name, String url, Bitmap logo) throws Exception {
+    private byte[] createApk(String name, String url, Bitmap logo, boolean tv,
+                             String navigation, boolean gif) throws Exception {
         // El identificador depende del link: regenerar el mismo sitio actualiza la app instalada.
         byte[] hash = MessageDigest.getInstance("SHA-256").digest(url.getBytes("UTF-8"));
         StringBuilder id = new StringBuilder("com.webapk.a");
@@ -232,9 +274,15 @@ public class MainActivity extends Activity {
         manifest.put("__APP_NAME__", name);
 
         Map<String, byte[]> files = new HashMap<String, byte[]>();
-        JSONObject config = new JSONObject().put("name", name).put("url", url);
+        JSONObject config = new JSONObject().put("name", name).put("url", url)
+                .put("tv", tv).put("navigation", navigation).put("gif", gif);
         files.put("assets/config.json", config.toString().getBytes("UTF-8"));
         files.put("res/mipmap-xxxhdpi-v4/ic_launcher.png", logo != null ? png(logo) : png(letterIcon(name, hash)));
+        if (gif) files.put("assets/loading.gif", readBytes(new FileInputStream(gifFile())));
+        if (tv) {
+            files.put("res/drawable-xhdpi-v4/banner.png",
+                    png(banner(name, logo != null ? logo : letterIcon(name, hash))));
+        }
 
         KeyStore store = KeyStore.getInstance("AndroidKeyStore");
         store.load(null);
@@ -242,12 +290,37 @@ public class MainActivity extends Activity {
         PrivateKey key = (PrivateKey) store.getKey(KEY_ALIAS, null);
         X509Certificate cert = (X509Certificate) store.getCertificate(KEY_ALIAS);
 
-        InputStream in = getAssets().open("template.apk");
-        ByteArrayOutputStream template = new ByteArrayOutputStream();
-        byte[] buf = new byte[8192];
-        for (int n; (n = in.read(buf)) > 0; ) template.write(buf, 0, n);
-        in.close();
-        return ApkBuilder.build(template.toByteArray(), manifest, files, key, cert);
+        byte[] template = readBytes(getAssets().open(tv ? "template-tv.apk" : "template.apk"));
+        return ApkBuilder.build(template, manifest, files, key, cert);
+    }
+
+    private static byte[] readBytes(InputStream in) throws java.io.IOException {
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+            return out.toByteArray();
+        } finally {
+            in.close();
+        }
+    }
+
+    /** Banner del inicio de TV (320x180): el logo y el nombre. */
+    private static Bitmap banner(String name, Bitmap logo) {
+        Bitmap bitmap = Bitmap.createBitmap(320, 180, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bitmap);
+        canvas.drawColor(0xff211f26);
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        canvas.drawBitmap(logo, null, new RectF(112, 20, 208, 116), paint);
+        paint.setColor(0xffffffff);
+        paint.setTextSize(28);
+        paint.setTextAlign(Paint.Align.CENTER);
+        String text = name;
+        if (paint.measureText(text) > 296) {
+            text = name.substring(0, paint.breakText(name, true, 270, null)) + "\u2026";
+        }
+        canvas.drawText(text, 160, 154, paint);
+        return bitmap;
     }
 
     private void createKey() throws Exception {
@@ -439,5 +512,8 @@ public class MainActivity extends Activity {
         state.putString("name", pendingName);
         state.putString("url", pendingUrl);
         state.putString("photo", pendingPhoto);
+        state.putBoolean("tv", pendingTv);
+        state.putString("navigation", pendingNavigation);
+        state.putBoolean("gif", pendingGif);
     }
 }
